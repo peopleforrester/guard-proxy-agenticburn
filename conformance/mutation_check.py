@@ -76,6 +76,11 @@ MUTANTS: list[tuple[str, str, str]] = [
         "if len(_req_times) > RATE_LIMIT_RPM:",
     ),
     (
+        "cost cap reply says press Reset",
+        '        if capped == "cost_cap":\n            # The cluster-wide cap',
+        '        if False:\n            # The cluster-wide cap',
+    ),
+    (
         "cost cap off by one",
         "if cost_cap > 0 and spend >= cost_cap:",
         "if cost_cap > 0 and spend > cost_cap:",
