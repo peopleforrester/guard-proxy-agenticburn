@@ -46,36 +46,28 @@ func newResolver(models []Model, lookup func(context.Context, string) ([]string,
 // resolve is the base model called names. It returns errNoPrices, wrapped, for an id that names no
 // configured model, and the lookup's own error when an application inference profile cannot be read.
 func (r *resolver) resolve(ctx context.Context, called string) (model, error) {
-	kind, id := called, called
+	// A bare id is a base model or a geographic profile of one, as the same id in an ARN is.
+	kind, id := "inference-profile", called
 	if strings.HasPrefix(called, "arn:") {
 		// arn:partition:bedrock:region:account:kind/id, where a base model id may itself hold a ':'.
 		parts := strings.SplitN(called, ":", 6)
 		if len(parts) != 6 || parts[2] != "bedrock" {
 			return model{}, fmt.Errorf("%w: %s", errNoPrices, called)
 		}
-		var found bool
-		if kind, id, found = strings.Cut(parts[5], "/"); !found {
-			return model{}, fmt.Errorf("%w: %s", errNoPrices, called)
-		}
-	} else {
-		kind = "model-or-profile"
+		kind, id, _ = strings.Cut(parts[5], "/")
 	}
 	switch kind {
+	case "application-inference-profile":
+		return r.application(ctx, called)
 	case "foundation-model":
 		return r.base(id, called)
-	case "inference-profile", "model-or-profile":
+	case "inference-profile":
 		if m, ok := r.byID[id]; ok {
 			return m, nil
 		}
 		// A geographic profile is its base model's id behind one label: us., eu., apac., global.
-		if _, rest, found := strings.Cut(id, "."); found {
-			if m, ok := r.byID[rest]; ok {
-				return m, nil
-			}
-		}
-		return model{}, fmt.Errorf("%w: %s", errNoPrices, called)
-	case "application-inference-profile":
-		return r.application(ctx, called)
+		_, rest, _ := strings.Cut(id, ".")
+		return r.base(rest, called)
 	}
 	return model{}, fmt.Errorf("%w: %s", errNoPrices, called)
 }

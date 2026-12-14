@@ -111,3 +111,28 @@ checked. Read this before adding a dependency or changing how the proxy talks to
   are hashed before use as keys.
 - **Durability comes from the commit's fsync.** Leave `NoSync` off; with it on, a crash loses the last
   replies' spend, which is the restart bypass the store exists to close.
+
+## Bedrock over signed HTTP (budget-hop)
+
+`budget-hop` calls Bedrock with plain signed requests, not the SDK's typed operations, so a Converse
+request reaches the model with every field the caller wrote. Checked live in us-west-2 on 2026-12-14.
+
+- **The SigV4 signing name is `bedrock`** for the runtime (`bedrock-runtime.<region>.amazonaws.com`) and
+  for the control plane (`bedrock.<region>.amazonaws.com`) alike.
+- **Percent-encode the model id as one path segment**, `:` and an ARN's `/` included, as the SDKs do
+  (`escapeLabel`). `url.PathEscape` leaves `:` alone. `v4.Signer.SignHTTP` escapes the path it is given
+  once more for the canonical request, so sign the request exactly as it will be sent.
+- **CountTokens is `POST /model/{base id}/count-tokens`** with `{"input": {"converse": {...}}}` holding the
+  Converse request's `messages`, `system`, `toolConfig` and `additionalModelRequestFields`. It takes base
+  model ids only: a `us.` profile id or an inference profile ARN is refused, as is every Nova model and
+  Claude Opus 4.8 (Unleash_an_Agent_Watch_It_Burn#737, 2026-11-13).
+- **An application inference profile's base model comes from `GET /inference-profiles/{arn}`** on the
+  control plane: `models[].modelArn`, one foundation-model ARN per region the profile routes to.
+- **A ConverseStream reply is `application/vnd.amazon.eventstream`**, decoded with
+  `aws/protocol/eventstream`. The usage is in the event whose `:event-type` header is `metadata`, the last
+  one. A stream cut short has none.
+- **`httptrace.ClientTrace.WroteRequest` tells a request that never left from one that did.** Only the
+  second can have been billed.
+- **Keep Go files out of `$TMPDIR` when it is inside the checkout.** `go vet ./...` and `go mod tidy` read
+  every `.go` file under the module root, ignored by git or not; a downloaded source file there added
+  its imports to `go.mod`.

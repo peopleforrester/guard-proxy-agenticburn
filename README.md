@@ -27,7 +27,7 @@ block the *next* request, and so can agentgateway's budgets. Tracked in
 | M0 conformance suite | done |
 | M1 skeleton: listener, agent forwarding, config validation, health | done: passes the `passthrough` conformance subset |
 | M2 guards on the A2A path: block-list, LLM Guard classifier, output guard, fail closed | done: passes the `guards` conformance subset |
-| M3 budget reservation: count tokens and cap `max_tokens` before the model is called | the embedded store is done: spend survives a restart (#32). The reservation is not started; it needs a design that puts the proxy on the model path (below) |
+| M3 budget reservation: count tokens and cap `max_tokens` before the model is called | the embedded store is done: spend survives a restart (#32). The reservation is built as a second binary, `budget-hop`, on the model path (#86, below); it is not deployed yet, and it refuses a model CountTokens cannot count, Nova Pro among them |
 | M4 rate limits, routing, toggles, the prompt feed | done as `proxy.py` does them |
 | M5 telemetry: spans, the cost gauge, log correlation | done: passes the whole suite, spans included, read from a fake OTLP collector |
 | M6 signed image, M7 live validation | not started |
@@ -35,13 +35,21 @@ block the *next* request, and so can agentgateway's budgets. Tracked in
 M3 as the PRD writes it is not a port. guard-proxy sits in front of the agent (`AGENT_URL`, kagent),
 not in front of Bedrock, and reads a turn's token usage from the agent's reply after the fact, so it
 never holds a model request it could count or cap. The Go build therefore meters spend after each
-reply, exactly as `proxy.py` does, and the reservation waits on a design for that hop.
+reply, exactly as `proxy.py` does. The reservation lives in `budget-hop` (`cmd/budget-hop`), a separate
+small hop between the agent and Bedrock (Michael's ruling of 2026-11-02). It answers Bedrock's Converse
+and ConverseStream, counts each request with CountTokens, reserves the counted input plus `maxTokens`
+under a spend cap, lowers `maxTokens` to what the cap still buys, refuses what it cannot count, and
+settles to the reply's usage in a bbolt ledger. [docs/budget-hop.md](docs/budget-hop.md) has how it
+works, its config and its measured CountTokens latency.
 
 ```
 go test ./...                                   # unit tests, plus an end-to-end test of the binary
 go build -o bin/guard-proxy ./cmd/guard-proxy
 AGENT_URL=http://localhost:3000 LLM_GUARD_URL=http://localhost:8000 SPEND_STORE_PATH=/tmp/spend.db bin/guard-proxy --listen 127.0.0.1:8080 [--config guard-proxy.yaml]
 bin/guard-proxy reset-spend --store /tmp/spend.db      # with the proxy stopped: the next start is at $0
+go build -o bin/budget-hop ./cmd/budget-hop
+bin/budget-hop --config hop.yaml                       # the hop; docs/budget-hop.md has the config
+bin/budget-hop count-latency --config hop.yaml --model us.anthropic.claude-haiku-4-5-20251001-v1:0
 ```
 
 It serves every endpoint `proxy.py` does, with the same guards, limits, caps, toggles and prompt feed

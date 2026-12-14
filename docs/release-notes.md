@@ -3,6 +3,21 @@
 What each guard-proxy build a consumer can pin changes, newest first, naming its commit. The workshop
 repo repins its `gitops/ai-layer/guard-proxy` submodule from these entries.
 
+## 2026-12-14: budget-hop, a second binary that bounds each model call under a spend cap
+
+A new binary, `cmd/budget-hop` (guard-proxy-agenticburn#86, PRD #412 M3 Option B), on the branch for #86
+until it is promoted. guard-proxy itself does not change, so a repin for this entry alone changes nothing
+the workshop runs.
+
+- `budget-hop` sits between the agent and Bedrock and answers `Converse` and `ConverseStream`. It counts
+  each request with CountTokens, reserves the counted input plus `maxTokens` under `cap_usd`, lowers
+  `maxTokens` to what the cap still buys, refuses a request the cap has no room for or that it cannot
+  count, and settles to the reply's usage in its own bbolt ledger, which a restart keeps.
+- Nothing deploys it yet. It needs its own Deployment, volume and role, and
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` on the agent's pod; [budget-hop.md](budget-hop.md) has the config.
+- It refuses every model CountTokens cannot count, Nova Pro among them, until question 2355 on
+  Unleash_an_Agent_Watch_It_Burn#737 says otherwise. Do not put the workshop agent behind it on Nova.
+
 ## 2026-11-10: Urban Dictionary-style slang on the code-of-conduct list
 
 Both builds (guard-proxy-agenticburn#84, asked by Unleash_an_Agent_Watch_It_Burn for #1267 and #1288), on the

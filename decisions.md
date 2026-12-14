@@ -1144,3 +1144,77 @@ Conformance: `test_listen_backlog.py` reads the listening socket's backlog from 
 `ss -ltn` (its Send-Q column on a LISTEN row) and requires at least 1,024, for either build; it also holds
 proxy.py's `__main__` to constructing `Server`. One mutant in `mutation_check.py` drops the backlog line.
 Once a pin carries this, the talk repo's runpy command wrapper and its backlog command checks can go.
+
+## 2026-12-14: budget-hop, a hop between the agent and Bedrock that reserves before the call
+
+PRD #412's M3 reservation, as Michael ruled on 2026-11-02 (Option B, Unleash_an_Agent_Watch_It_Burn#722 and
+#737): a separate small hop between kagent and Bedrock counts each model request with CountTokens, caps
+`max_tokens` and refuses before the model is called. Built for guard-proxy-agenticburn#86 as its own binary,
+`cmd/budget-hop`, with `internal/hop` and `internal/budget`. guard-proxy is unchanged apart from
+`logging.Named`, which lets the shared logger carry another binary's name. `docs/budget-hop.md` describes
+the result; this entry records why it is shaped as it is.
+
+- **The hop answers Bedrock's Converse and ConverseStream, not the OpenAI wire.** The issue left the choice
+  open: kagent's Bedrock provider, which the workshop agent's `bedrock-*` ModelConfigs use, or provider
+  OpenAI with a `baseUrl`, as the `gateway-*` ModelConfigs do. kagent's source, read on 2026-12-14
+  (`python/packages/kagent-adk/src/kagent/adk/models/_bedrock.py` and `go/adk/pkg/models/bedrock.go`), calls
+  `converse` and `converse_stream` through boto3 and aws-sdk-go-v2 with their default configuration, and
+  both SDKs send runtime calls to `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` when it is set. So the agent reaches
+  the hop with one environment variable and keeps its ModelConfig. CountTokens takes a Converse request's
+  own `messages`, `system`, `toolConfig` and `additionalModelRequestFields`, so what is counted is the
+  bytes that are then sent.
+- **REJECTED: an OpenAI-compatible hop.** It would translate chat completions to Converse in both
+  directions, tool calls and streaming included, and the count would be of the translation rather than of
+  the request. That is several times the code for a hop meant to be small, and every translation gap would
+  be a way for the count and the call to differ.
+- **Requests are forwarded as raw JSON over signed HTTP, not through the SDK's typed operations.** The SDK
+  can serialize a Converse request but cannot read one, and a typed round trip would drop any field newer
+  than this build. The hop keeps each top-level field's bytes, changes only `inferenceConfig.maxTokens`,
+  and signs with `aws/signer/v4` from the SDK's core module.
+- **What cannot be bounded is refused, by an allow-list.** Seven top-level fields are forwarded. Any other
+  is refused: `guardrailConfig`, `serviceTier` and `performanceConfig` are billed at prices the hop does
+  not hold, and a field this build does not know cannot be shown to be free. A `cachePoint` is refused
+  because a cache write is billed above the input price the reservation uses. `InvokeModel` and every
+  operation but the two Converse ones are refused, since their bodies are model-specific.
+- **A model CountTokens cannot count is refused, with no other bound built.** That is PRD decision 1 as it
+  reads, and it falls out of the general rule: a count that fails is a refusal. The issue says to read
+  Michael's answer on Unleash_an_Agent_Watch_It_Burn#737 before building a path for such models. Question
+  2355 there (refuse, or bound by the input's byte length) was still unanswered on 2026-12-14, so no byte
+  bound exists and Nova Pro, the workshop agent's model, is refused: Bedrock will not count it, and the
+  hop is given no prices for it.
+- **One cap, in US dollars, held as whole nano-dollars.** A cap in dollars needs each model's prices, so
+  a model with no `models` entry is refused. Integer nano-dollars make "spent plus reserved never passes
+  the cap" exact; a price that is not a whole number of nano-dollars per token stops the start. The PRD's
+  per-session and per-identity scopes are not built, because a Converse request carries neither.
+- **The reservation is on disk before the model is called.** One the ledger still holds at start belonged
+  to a call in flight when the last process died, and it counts in full. So does a call that left the hop
+  and reported no usage. A call that never left, or that Bedrock answered with an error, is released: a
+  Bedrock outage must not drain the budget with calls that were never billed. `httptrace`'s
+  `WroteRequest` tells the two apart.
+- **A settlement records the reply's own usage even when it passes the reservation**, and logs an ERROR
+  with `over_reservation`. Live, CountTokens counted more than the replies reported (41 against 24, 30
+  against 14), so this has not been seen.
+- **The cap refusal is a 400 `ServiceQuotaExceededException`**, and a failed count a 503. Both AWS SDKs
+  retry 5xx answers and throttling errors; a retried cap refusal would only buy more CountTokens calls.
+  The count itself is made once and bounded by `bedrock.count_timeout`, 2 s unless set: the caller's SDK
+  retries the 503.
+- **No new module.** `aws/protocol/eventstream` v1.7.26 moves from an indirect to a direct requirement in
+  `go.mod`; it was already in the build through `bedrockruntime`. bbolt v1.5.0 is the store
+  guard-proxy-agenticburn#32 added. The ledger is its own file, since bbolt's lock is exclusive.
+- **`internal/hop/hoptest` is a stand-in Bedrock for the tests**, as `conformance/fakes.py` is a stand-in
+  agent: CountTokens, both Converse operations in Bedrock's event stream encoding, and
+  GetInferenceProfile. CI has no AWS credentials, so `go test ./...` runs against it alone. The live
+  checks below were run by hand.
+
+**Checked live on 2026-12-14**, against Bedrock in us-west-2 from the hecaton host, with the built binary:
+a Haiku 4.5 call capped at 12 output tokens stopped at 12 and settled to its usage; a stream settled to
+its `metadata` event; a call Bedrock refused was released; a Nova Pro request was refused before the
+model; Bedrock refused `additionalModelRequestFields.max_tokens` beside `inferenceConfig.maxTokens`.
+`budget-hop count-latency`, 20 calls each: Haiku 4.5 through its `us.` profile id, cold 474.9 ms, warm
+p50 143.9 ms and p95 176.0 ms; Sonnet 4.6 through an application inference profile ARN, cold 406.0 ms,
+warm p50 140.0 ms and p95 215.1 ms. The whole check cost $0.000148 by the hop's own ledger.
+
+**Not yet run on a cluster.** The latency from the hop's own pod in us-west-2: the workshop account had no
+EKS cluster and no running instance there on 2026-12-14. The hop behind a live kagent, with
+`AWS_ENDPOINT_URL_BEDROCK_RUNTIME` on the agent's pod. Both wait on the workshop's manifests for the hop,
+which are that repository's to write.

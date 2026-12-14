@@ -71,9 +71,22 @@ forward fails or runs out of time; decision recorded 2026-10-31. Conformance in 
 ### Agent-task #32: persist the spend tally so a restart does not reset it (PRD #412 M3, part)
 The Go build keeps the cluster tally, each session's spend and the runtime cost cap in a bbolt file at
 the required `SPEND_STORE_PATH` (`spend.store_path`); decision recorded 2026-11-01. Each reply's spend is
-committed before the reply leaves. The rest of M3 (CountTokens reservation, capped `max_tokens`) waits on
-the model-path hop question asked on Unleash_an_Agent_Watch_It_Burn#736. The workshop volume and
+committed before the reply leaves. The rest of M3 (CountTokens reservation, capped `max_tokens`) is
+#86's `budget-hop`, below. The workshop volume and
 `strategy: Recreate` belong to the Go cutover, Unleash_an_Agent_Watch_It_Burn#738.
+
+### Agent-task #86: budget-hop, the model hop that reserves before the call (PRD #412 M3, Option B)
+`cmd/budget-hop` sits between the agent and Bedrock, answering Converse and ConverseStream. It counts each
+request with CountTokens under the base model its inference profile routes to, reserves the counted input
+plus `maxTokens` in a bbolt ledger (`internal/budget`), lowers `maxTokens` to what the cap still buys,
+refuses what it cannot count, price or bound, and settles to the reply's usage. Decision recorded
+2026-12-14; `docs/budget-hop.md` has the design, the config and the measured latency. Open:
+- [ ] CountTokens latency from the hop's own pod in us-west-2 (`budget-hop count-latency`); no cluster
+      existed there on 2026-12-14
+- [ ] How a model CountTokens cannot count is treated (Nova Pro): question 2355 on
+      Unleash_an_Agent_Watch_It_Burn#737; refused until it is answered
+- [ ] The workshop's manifests for the hop and `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` on the agent, in the
+      workshop repository
 
 ### Agent-task #34: forward the /chat `witch` name into the agent context
 Asked by Unleash_an_Agent_Watch_It_Burn#762 for HC-666's `joker-<slug>`. Both implementations send a
@@ -266,3 +279,4 @@ _(append-only. Each phase transition adds one line, oldest first.)_
 - 2026-11-09 #78 implemented and verified locally (2.3) on agent/78-19586: ruff check, gofmt, go vet and go test ./... green; test_conduct.py, test_admin_endpoints.py and test_prompt_feed.py 164/164 against proxy.py and against the Go build; the new tests fail against the base proxy.py, and the six new mutants are caught against test_conduct.py and test_admin_endpoints.py, the full mutation check not run
 - 2026-11-09 #81 implemented and verified locally (2.3) on agent/81-19639: ruff check, gofmt, go vet and go test of the changed packages green; test_conduct_floor.py (27), test_conduct.py and test_prompt_feed.py green against proxy.py and against the Go build; the twelve new mutants are caught against test_conduct_floor.py alone, the full mutation check not run
 - 2026-11-23 #69 verified locally (2.3) on agent/69-40194: test-only change; the output-scrub test's reply now comes at once and its scrub answers at HANG (12 s), so the reply has the whole 4.5 s turn; ruff green, the scrub and optional-retry tests pass against proxy.py; the "turn deadline ignored" and "scrub cut off by the turn fails open" mutants fail the scrub test, and a poll that ignores the turn fails the retry test (20 s against its 8 s bound); no Go toolchain on this lane, so the Go build was not run here
+- 2026-12-14 #86 implemented and verified locally (2.3) on agent/86-52284: gofmt, go vet and go test -race of internal/budget, internal/hop, internal/logging and cmd/budget-hop green; thirteen hand-made breakages of the cap, the count refusal, the settlement and the persistence each fail a test; the built binary checked live against Bedrock in us-west-2 (decisions.md); the proxy.py suite and the whole E2E command left to validation

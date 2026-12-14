@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -56,9 +57,15 @@ func (e *upstreamError) Error() string { return fmt.Sprintf("status %d: %s", e.s
 
 // send signs and makes one request to base+escapedPath. sent reports whether the whole request was
 // written before any error: a request that never left cannot have been billed.
-func (c *bedrockClient) send(ctx context.Context, method, base, escapedPath string, body []byte) (resp *http.Response, sent bool, err error) {
+func (c *bedrockClient) send(ctx context.Context, method, base, escapedPath string, body []byte) (*http.Response, bool, error) {
+	// The transport reports the write from its own goroutine, which can outlive a failed Do.
+	var sent atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		WroteRequest: func(info httptrace.WroteRequestInfo) { sent = info.Err == nil },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				sent.Store(true)
+			}
+		},
 	})
 	req, err := http.NewRequestWithContext(ctx, method, base+escapedPath, bytes.NewReader(body))
 	if err != nil {
@@ -75,8 +82,8 @@ func (c *bedrockClient) send(ctx context.Context, method, base, escapedPath stri
 	if err := c.signer.SignHTTP(ctx, creds, req, hex.EncodeToString(hash[:]), signingName, c.region, time.Now()); err != nil {
 		return nil, false, fmt.Errorf("signing: %w", err)
 	}
-	resp, err = c.http.Do(req)
-	return resp, sent, err
+	resp, err := c.http.Do(req)
+	return resp, sent.Load(), err
 }
 
 // fetch makes one request and decodes its whole JSON reply into out. An error status is an upstreamError.
