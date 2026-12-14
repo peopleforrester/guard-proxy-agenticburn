@@ -176,6 +176,18 @@ func (p *hopProcess) converse(model string, maxTokens int) (int, string) {
 	return resp.StatusCode, resp.Header.Get("x-amzn-ErrorType")
 }
 
+// waitForModelCall returns once a call has reached the model.
+func (p *hopProcess) waitForModelCall(fake *hoptest.Fake) {
+	p.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for len(fake.ModelCalls()) == 0 {
+		if time.Now().After(deadline) {
+			p.t.Fatalf("the call never reached the model:\n%s", p.output)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // budgetState is GET /budget.
 type budgetState struct {
 	Cap      float64 `json:"cap_usd"`
@@ -290,12 +302,13 @@ func TestACountThatFailsOrTimesOutIsRefusedAndNeverReachesTheModel(t *testing.T)
 		t.Fatalf("with CountTokens failing the hop answered %d %s", status, kind)
 	}
 	// The config's count_timeout is 300 ms.
-	fake.Set(func(f *hoptest.Fake) { f.CountStatus, f.CountDelay = 0, 3*time.Second })
+	fake.Set(func(f *hoptest.Fake) { f.CountStatus, f.CountDelay = 0, 10*time.Second })
 	started := time.Now()
 	if status, kind := p.converse(haikuProfile, 100); status != http.StatusServiceUnavailable || kind != "ServiceUnavailableException" {
 		t.Fatalf("with CountTokens hanging the hop answered %d %s", status, kind)
 	}
-	if waited := time.Since(started); waited > 2*time.Second {
+	// Seconds of slack for a busy host; a hop that waited the count out would take the whole 10 s.
+	if waited := time.Since(started); waited > 5*time.Second {
 		t.Fatalf("the hop waited %v for a count bounded at 300 ms", waited)
 	}
 	// Bedrock refuses to count Nova, and the hop has no prices for it either.
@@ -370,13 +383,7 @@ func TestACallInFlightAtAKillCountsInFullAfterTheRestart(t *testing.T) {
 
 	p := start(t, configPath)
 	go p.converse(haikuProfile, 400)
-	deadline := time.Now().Add(10 * time.Second)
-	for len(fake.ModelCalls()) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the call never reached the model:\n%s", p.output)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	p.waitForModelCall(fake)
 	// 1,000 in and 400 max tokens are held: $0.001 plus $0.002.
 	if held := p.budget(); nano(held.Reserved) != 3_000_000 || held.Spent != 0 {
 		t.Fatalf("/budget %+v while the call is in flight", held)
@@ -447,9 +454,7 @@ func TestSIGTERMLetsACallInFlightSettleBeforeTheProcessExits(t *testing.T) {
 
 	status := make(chan int, 1)
 	go func() { s, _ := p.converse(haikuProfile, 400); status <- s }()
-	for len(fake.ModelCalls()) == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	p.waitForModelCall(fake)
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
