@@ -106,3 +106,15 @@ func TestLinesCarryTheSpanFromTheContext(t *testing.T) {
 		t.Errorf("no span: %v", out)
 	}
 }
+
+func TestANamedLoggerCarriesItsOwnNameOnce(t *testing.T) {
+	var buf bytes.Buffer
+	Named(&buf, "budget-hop").Warn("refused", "event", "model_refused")
+	if got := strings.Count(buf.String(), `"logger"`); got != 1 {
+		t.Fatalf("the line has %d logger keys: %s", got, buf.String())
+	}
+	rec := lines(t, &buf)[0]
+	if rec["logger"] != "budget-hop" || rec["level"] != "WARNING" || rec["message"] != "refused" {
+		t.Fatalf("line %v", rec)
+	}
+}

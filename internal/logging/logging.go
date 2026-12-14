@@ -15,8 +15,11 @@ import (
 // Name is the value of every line's "logger" key.
 const Name = "guard-proxy"
 
-// New returns a logger writing INFO and above to w.
-func New(w io.Writer) *slog.Logger {
+// New returns guard-proxy's logger, writing INFO and above to w.
+func New(w io.Writer) *slog.Logger { return Named(w, Name) }
+
+// Named returns a logger writing INFO and above to w, whose every line's "logger" key is name.
+func Named(w io.Writer, name string) *slog.Logger {
 	h := slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -37,7 +40,7 @@ func New(w io.Writer) *slog.Logger {
 			return a
 		},
 	})
-	return slog.New(spanHandler{h}).With("logger", Name)
+	return slog.New(spanHandler{h}).With("logger", name)
 }
 
 // spanHandler adds the trace_id and span_id of the span in a record's context, in the OTel-standard
